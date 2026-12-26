@@ -150,6 +150,12 @@ read_layers <- function(seurat_obj, main_name, cells, genes) {
                 print(paste("- Skipping (cells/genes differ from X):", layer_name))
                 next
             }
+            ## Negative values mean scaled or batch-corrected data, which is
+            ## dense and would bloat the h5ad
+            if (any(mat@x < 0, na.rm = TRUE)) {
+                print(paste("- Skipping (negative values):", layer_name))
+                next
+            }
             print(paste("- Keeping:", layer_name))
             layers[[layer_name]] <- mat
         }

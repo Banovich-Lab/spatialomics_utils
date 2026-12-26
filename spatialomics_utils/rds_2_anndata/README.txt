@@ -26,6 +26,7 @@ Split Seurat v5 layers (counts.s1, counts.s2, ...) are joined first.
 WHAT IS NOT KEPT:
 - scale.data
 - SCT assays (corrected values, with dense negative residuals)
+- Layers with negative values (e.g. batch-corrected data from an integrated assay)
 - Assays whose cells or genes differ from the main assay,
   because h5ad layers must have the same shape as X
 Every skipped layer is printed.
