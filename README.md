@@ -17,7 +17,8 @@ Functions for spatial omics data analysis
 
 ### 3. Convert Anndata <-> Rds
 - Mitigate dependency on other pre-build packages
-- Break anndata/rds object into small components (.mtx, .csv), then build up rds/anndata
+- Anndata -> Rds: break the anndata object into small components (.mtx, .csv), then build up the rds
+- Rds -> Anndata: write the h5ad directly from R with `anndataR` (no Python needed)
 
 ### 4. Reading Ome.Tiff
 - Lazyly crop Ome Tiff image without loading huge image to the RAM
