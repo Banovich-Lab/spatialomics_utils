@@ -21,14 +21,65 @@ ensure_package("rhdf5", bioconductor = TRUE)
 ensure_package("anndataR", bioconductor = TRUE)
 
 args <- commandArgs(trailingOnly = TRUE)
-if (length(args) != 2) {
-    stop("Usage: rds_2_anndata.R YOUR_RDS_PATH OUT_H5AD_PATH")
+if (!(length(args) %in% c(2, 3))) {
+    stop("Usage: rds_2_anndata.R YOUR_RDS_PATH OUT_H5AD_PATH [ASSAY]")
 }
 INPUT_RDS <- args[1]
 OUTPUT_H5AD <- args[2]
+## Optional: which assay becomes X. NULL means choose automatically.
+REQUESTED_ASSAY <- if (length(args) == 3) args[3] else NULL
 
-MAIN_ASSAY <- "RNA"
+DEFAULT_ASSAY <- "RNA"
 MAIN_LAYER <- "counts"
+
+has_counts <- function(assay) {
+    layer_names <- Layers(assay)
+    return(MAIN_LAYER %in% layer_names ||
+        any(startsWith(layer_names, paste0(MAIN_LAYER, "."))))
+}
+
+## SCT assays are never written: they hold corrected values, and their scaled
+## residuals are dense and negative.
+is_sct <- function(seurat_obj, assay_name) {
+    return(assay_name == "SCT" ||
+        inherits(seurat_obj@assays[[assay_name]], "SCTAssay"))
+}
+
+## Order of preference: the requested assay, RNA, the active assay, then the
+## first remaining one. Only non-SCT assays with counts qualify.
+choose_main_assay <- function(seurat_obj, requested = NULL) {
+    all_assays <- names(seurat_obj@assays)
+    is_usable <- vapply(
+        all_assays,
+        function(a) !is_sct(seurat_obj, a) && has_counts(seurat_obj@assays[[a]]),
+        logical(1)
+    )
+    usable <- all_assays[is_usable]
+    print(paste("Assays found:", paste(all_assays, collapse = ", ")))
+
+    if (!is.null(requested)) {
+        if (!(requested %in% usable)) {
+            stop("Assay '", requested, "' does not exist, has no counts, ",
+                 "or is SCT. Usable assays: ", paste(usable, collapse = ", "))
+        }
+        main <- requested
+    } else {
+        if (length(usable) == 0) {
+            stop("No non-SCT assay has counts. Assays in this object: ",
+                 paste(all_assays, collapse = ", "))
+        }
+        preferred <- c(DEFAULT_ASSAY, DefaultAssay(seurat_obj), usable)
+        main <- preferred[preferred %in% usable][1]
+    }
+
+    print(paste("Using assay for X:", main))
+    n_cells <- ncol(seurat_obj@assays[[main]])
+    if (n_cells < ncol(seurat_obj)) {
+        print(paste("Note:", main, "covers", n_cells, "of", ncol(seurat_obj),
+                    "cells; only those are written"))
+    }
+    return(main)
+}
 
 ## Seurat v5 can split a layer by sample (counts.s1, counts.s2, ...).
 ## h5ad needs a single matrix over all cells, so join them back.
@@ -74,15 +125,19 @@ read_layer <- function(assay, layer, cells, genes) {
     return(to_cells_by_genes(mat))
 }
 
-read_layers <- function(seurat_obj, cells, genes) {
+read_layers <- function(seurat_obj, main_name, cells, genes) {
     layers <- list()
     for (assay_name in names(seurat_obj@assays)) {
+        if (is_sct(seurat_obj, assay_name)) {
+            print(paste("Skipping SCT assay:", assay_name))
+            next
+        }
         print(paste("Reading the layers of assay:", assay_name))
         assay <- join_split_layers(seurat_obj@assays[[assay_name]])
         for (layer in Layers(assay)) {
             layer_name <- paste0(assay_name, "_", layer)
             ## Already stored as X
-            if (assay_name == MAIN_ASSAY && layer == MAIN_LAYER) {
+            if (assay_name == main_name && layer == MAIN_LAYER) {
                 next
             }
             ## scale.data is intentionally never kept
@@ -130,16 +185,13 @@ read_embeddings <- function(seurat_obj, cells) {
     return(embeddings)
 }
 
-rds_2_anndata <- function(input_rds, output_h5ad) {
+rds_2_anndata <- function(input_rds, output_h5ad, requested_assay = NULL) {
     print("Reading the rds")
     seurat_obj <- readRDS(input_rds)
-    if (!(MAIN_ASSAY %in% names(seurat_obj@assays))) {
-        stop("No ", MAIN_ASSAY, " assay found. Assays in this object: ",
-             paste(names(seurat_obj@assays), collapse = ", "))
-    }
+    main_name <- choose_main_assay(seurat_obj, requested_assay)
 
-    main_assay <- join_split_layers(seurat_obj@assays[[MAIN_ASSAY]])
-    seurat_obj@assays[[MAIN_ASSAY]] <- main_assay
+    main_assay <- join_split_layers(seurat_obj@assays[[main_name]])
+    seurat_obj@assays[[main_name]] <- main_assay
     cells <- colnames(main_assay)
     genes <- rownames(main_assay)
 
@@ -149,14 +201,14 @@ rds_2_anndata <- function(input_rds, output_h5ad) {
         counts <- read_layer(main_assay, MAIN_LAYER, cells, genes)
     }
     if (is.null(counts)) {
-        stop("The ", MAIN_ASSAY, " assay has no complete ", MAIN_LAYER, " layer")
+        stop("The ", main_name, " assay has no complete ", MAIN_LAYER, " layer")
     }
 
     adata <- AnnData(
         X = counts,
         obs = read_metadata(seurat_obj, cells),
         var = data.frame(row.names = genes),
-        layers = read_layers(seurat_obj, cells, genes),
+        layers = read_layers(seurat_obj, main_name, cells, genes),
         obsm = read_embeddings(seurat_obj, cells)
     )
 
@@ -165,4 +217,4 @@ rds_2_anndata <- function(input_rds, output_h5ad) {
     write_h5ad(adata, output_h5ad, mode = "w")
 }
 
-rds_2_anndata(INPUT_RDS, OUTPUT_H5AD)
+rds_2_anndata(INPUT_RDS, OUTPUT_H5AD, REQUESTED_ASSAY)
